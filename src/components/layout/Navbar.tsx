@@ -1,14 +1,14 @@
 'use client';
 
 import React from 'react';
-import { Wallet2, Sun, Moon, User, RotateCcw, Cloud, RefreshCw } from 'lucide-react';
+import { Wallet2, Sun, Moon, HardDrive, RotateCcw } from 'lucide-react';
 import { formatDateIndo, getTodayDateString } from '../../lib/finance/dates';
 import { useFinance } from '../../lib/store/financeContext';
 import { useTheme } from '../../lib/store/themeContext';
 
 export function Navbar() {
   const todayStr = getTodayDateString();
-  const { currentUser, openProfileModal, openResetModal, isCloudActive, cloudSyncStatus } = useFinance();
+  const { currentUser, openProfileModal, openResetModal } = useFinance();
   const { theme, toggleTheme } = useTheme();
 
   return (
@@ -32,31 +32,13 @@ export function Navbar() {
           <button
             onClick={openProfileModal}
             className="flex items-center gap-2 min-h-10 px-3 rounded-xl bg-surface hover:bg-elevated border border-line text-fg text-xs font-semibold transition-colors duration-150 cursor-pointer"
-            title={isCloudActive ? 'Akun DompetKu (Cloud Sync Aktif)' : 'Pengaturan Akun'}
-            aria-label={isCloudActive ? 'Akun DompetKu (Cloud Sync Aktif)' : 'Pengaturan Akun'}
+            title="Profil & Backup File (Google Drive)"
+            aria-label="Profil & Backup File"
           >
-            {currentUser.avatar ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img
-                src={currentUser.avatar}
-                alt={currentUser.name}
-                className="w-5 h-5 rounded-full object-cover shrink-0 border border-line"
-              />
-            ) : (
-              <div className="w-5 h-5 rounded-full bg-primary text-primary-fg flex items-center justify-center text-[10px] font-bold shrink-0">
-                {currentUser.name ? currentUser.name.charAt(0).toUpperCase() : <User className="w-3 h-3" strokeWidth={1.75} />}
-              </div>
-            )}
+            <HardDrive className="w-3.5 h-3.5 text-fg-secondary shrink-0" strokeWidth={1.75} aria-hidden="true" />
             <span className="text-xs max-w-[76px] truncate font-medium">
-              {currentUser.isGuest ? 'Masuk' : currentUser.name}
+              {currentUser.isGuest ? 'Backup' : currentUser.name}
             </span>
-            {isCloudActive && (
-              cloudSyncStatus === 'syncing' ? (
-                <RefreshCw className="w-3.5 h-3.5 text-fg-muted animate-spin shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Cloud className="w-3.5 h-3.5 text-fg-secondary shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              )
-            )}
           </button>
 
           <button

@@ -3,11 +3,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import { SpeechRecognition as NativeSpeech } from '@capacitor-community/speech-recognition';
-import { X, Mic, Square, Sparkles, Loader2, Trash2, Check } from 'lucide-react';
-import { useFinance, getApiBaseUrl, getAuthToken } from '../../lib/store/financeContext';
+import { X, Mic, Square, Sparkles, Trash2, Check } from 'lucide-react';
+import { useFinance } from '../../lib/store/financeContext';
 import { formatIDR } from '../../lib/finance/currency';
 import { getTodayDateString } from '../../lib/finance/dates';
-import type { ParsedTransaction } from '../../lib/ai/parseCommand';
+import { parseLocalCommand, type ParsedTransaction } from '../../lib/ai/localParser';
 import type { Transaction } from '../../lib/types';
 
 interface SpeechRecognitionLike {
@@ -72,7 +72,6 @@ function VoiceCommandBody({
   const { accounts, categories, addTransactions } = useFinance();
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [items, setItems] = useState<ParsedTransaction[] | null>(null);
   const [isNative] = useState(() => Capacitor.isNativePlatform());
@@ -90,7 +89,7 @@ function VoiceCommandBody({
   }, []);
 
   const analyze = useCallback(
-    async (overrideText?: string, shouldAutoSave = false) => {
+    (overrideText?: string, shouldAutoSave = false) => {
       const promptText = (overrideText ?? latestTextRef.current).trim();
       if (!promptText) return;
 
@@ -99,48 +98,21 @@ function VoiceCommandBody({
         NativeSpeech.stop().catch(() => {});
       }
       setListening(false);
-      setLoading(true);
       setError('');
       setItems(null);
 
-      try {
-        const token = getAuthToken();
-        const res = await fetch(`${getApiBaseUrl()}/api/ai/parse`, {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            text: promptText,
-            today: getTodayDateString(),
-            accounts: accounts.map(({ id, name, type }) => ({ id, name, type })),
-            categories: categories.map(({ id, name, type }) => ({ id, name, type })),
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!mountedRef.current) return;
-        if (!res.ok) throw new Error(data.message || 'Gagal menghubungi server AI.');
+      const parsed = parseLocalCommand(promptText, accounts, categories, getTodayDateString());
+      if (parsed.length === 0) {
+        setError('Nominal tidak terdeteksi. Coba sebutkan nominal & keperluan, mis. "40rb makan nasi goreng".');
+        return;
+      }
 
-        const parsed: ParsedTransaction[] = Array.isArray(data.transactions) ? data.transactions : [];
-        if (parsed.length === 0) {
-          setError('Tidak ada transaksi yang terdeteksi. Coba sebutkan nominal dan keperluannya.');
-        } else if (shouldAutoSave) {
-          const saved = addTransactions(parsed);
-          onAutoSaved?.(saved);
-          onClose();
-        } else {
-          setItems(parsed);
-        }
-      } catch (e) {
-        if (mountedRef.current) {
-          setError(e instanceof Error ? e.message : 'Terjadi kesalahan.');
-        }
-      } finally {
-        if (mountedRef.current) {
-          setLoading(false);
-        }
+      if (shouldAutoSave) {
+        const saved = addTransactions(parsed);
+        onAutoSaved?.(saved);
+        onClose();
+      } else {
+        setItems(parsed);
       }
     },
     [accounts, addTransactions, categories, isNative, onAutoSaved, onClose]
@@ -155,7 +127,7 @@ function VoiceCommandBody({
     setListening(false);
     if (autoSave && !autoAnalyzedRef.current && latestTextRef.current.trim()) {
       autoAnalyzedRef.current = true;
-      void analyzeRef.current(latestTextRef.current, true);
+      analyzeRef.current(latestTextRef.current, true);
     }
   }, [autoSave]);
 
@@ -301,7 +273,7 @@ function VoiceCommandBody({
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-fg flex items-center gap-2">
             <Sparkles className="w-4 h-4" aria-hidden="true" />
-            {autoSave ? 'Catat Cepat (Suara)' : 'Catat dengan AI'}
+            {autoSave ? 'Catat Cepat (Suara)' : 'Catat Suara (Offline)'}
           </h2>
           <button
             onClick={onClose}
@@ -315,10 +287,8 @@ function VoiceCommandBody({
         <p className="text-[11px] text-fg-muted">
           {autoSave
             ? listening
-              ? 'Mendengarkan... selesai bicara otomatis diproses & tersimpan.'
-              : loading
-                ? 'Memproses & menyimpan otomatis...'
-                : 'Contoh: "40rb makan nasi goreng"'
+              ? 'Mendengarkan... selesai bicara otomatis tersimpan ke daftar.'
+              : 'Contoh: "40rb makan nasi goreng"'
             : 'Contoh: "tadi makan siang 35 ribu pakai cash, terus isi bensin 50rb"'}
         </p>
 
@@ -333,7 +303,7 @@ function VoiceCommandBody({
         <div className="flex gap-2">
           <button
             onClick={toggleListen}
-            disabled={!supported || loading}
+            disabled={!supported}
             className={`h-11 px-4 rounded-xl border border-line text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 ${
               listening ? 'bg-primary text-primary-fg' : 'bg-elevated text-fg'
             }`}
@@ -342,12 +312,12 @@ function VoiceCommandBody({
             {listening ? 'Berhenti' : 'Bicara'}
           </button>
           <button
-            onClick={() => void analyze(undefined, autoSave)}
-            disabled={loading || !text.trim()}
+            onClick={() => analyze(undefined, autoSave)}
+            disabled={!text.trim()}
             className="flex-1 h-11 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {loading ? 'Memproses...' : autoSave ? 'Proses & Simpan' : 'Proses'}
+            <Sparkles className="w-4 h-4" />
+            {autoSave ? 'Proses & Simpan' : 'Proses'}
           </button>
         </div>
 

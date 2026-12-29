@@ -1,12 +1,12 @@
 'use client';
 
-import React, { createContext, useContext, useState, useMemo, useCallback, useEffect, useRef } from 'react';
-import { Account, Category, Transaction, TransactionType, UserProfile, CloudSyncStatus } from '../types';
+import React, { createContext, useContext, useState, useMemo, useCallback, useEffect } from 'react';
+import { Account, Category, Transaction, TransactionType, UserProfile } from '../types';
 import { DEFAULT_ACCOUNTS, DEFAULT_CATEGORIES, generateSeedTransactions } from './defaults';
 import { calculateAccountBalances } from '../finance/calculations';
 
 interface FinanceContextType {
-  // Profil / Akun
+  // Profil / Akun Lokal
   currentUser: UserProfile;
   profiles: UserProfile[];
   loginOrCreateProfile: (name: string, email?: string) => UserProfile;
@@ -16,18 +16,9 @@ interface FinanceContextType {
   openProfileModal: () => void;
   closeProfileModal: () => void;
 
-  // Cloud Sync & Auth
-  cloudSyncStatus: CloudSyncStatus;
-  cloudSyncMessage: string | null;
-  lastSyncedAt: string | null;
-  isCloudActive: boolean;
-  hasPendingSync: boolean;
-  serverUrl: string;
-  setServerUrl: (url: string) => void;
-  testServerConnection: (url?: string) => Promise<{ ok: boolean; message: string }>;
-  syncToCloud: () => Promise<boolean>;
-  syncFromCloud: () => Promise<boolean>;
-  logoutFromCloud: () => Promise<void>;
+  // Backup File Lokal / Google Drive
+  lastBackupAt: string | null;
+  markBackupExported: () => void;
 
   // Akun / Dompet
   accounts: Account[];
@@ -35,7 +26,7 @@ interface FinanceContextType {
   transactions: Transaction[];
   totalBalance: number;
   isLoaded: boolean;
-  
+
   // Transaksi Actions
   addTransaction: (tx: Omit<Transaction, 'id' | 'createdAt'>) => Transaction;
   addTransactions: (txs: Array<Omit<Transaction, 'id' | 'createdAt'>>) => Transaction[];
@@ -44,19 +35,19 @@ interface FinanceContextType {
   deleteTransactions: (ids: string[]) => Transaction[];
   undoDeleteTransaction: () => boolean;
   lastDeletedTransaction: Transaction | null;
-  
+
   // Akun Actions
   addAccount: (account: Omit<Account, 'id' | 'createdAt'>) => Account;
   updateAccount: (account: Account) => void;
   deleteAccount: (id: string) => { success: boolean; message?: string };
   hasLinkedTransactions: (accountId: string) => boolean;
-  
+
   // Kategori & Backup
   addCategory: (category: Omit<Category, 'id'>) => Category;
   updateCategory: (category: Category) => void;
   deleteCategory: (id: string) => { success: boolean; message?: string };
   exportBackupJSON: () => string;
-  importBackupJSON: (jsonString: string) => boolean;
+  importBackupJSON: (jsonString: string) => { ok: boolean; count?: number; message?: string };
 
   // Reset Actions
   resetAllData: () => void;
@@ -80,20 +71,9 @@ const STORAGE_KEYS = {
   TRANSACTIONS: 'pk_transactions_v1',
   PROFILES: 'pk_profiles_v1',
   CURRENT_USER: 'pk_current_user_v1',
-  LAST_SYNC: 'pk_last_cloud_sync_v1',
-  PENDING_SYNC: 'pk_pending_sync_v1',
-  SERVER_URL: 'pk_server_url_v1',
+  LAST_BACKUP: 'pk_last_backup_v1',
   AUTH_TOKEN: 'pk_auth_token_v1',
 };
-
-export function normalizeServerUrl(url: string): string {
-  const trimmed = url.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `http://${trimmed}`;
-  }
-  return trimmed;
-}
 
 export function getAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
@@ -117,30 +97,15 @@ export function setAuthToken(token: string | null) {
   }
 }
 
-function getAuthHeaders(extra?: Record<string, string>): Record<string, string> {
-  const token = getAuthToken();
-  return {
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...extra,
-  };
-}
-
 export function getApiBaseUrl(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const saved = localStorage.getItem(STORAGE_KEYS.SERVER_URL);
-    if (saved) return normalizeServerUrl(JSON.parse(saved));
-  } catch {
-    // ignore
-  }
-  return normalizeServerUrl(process.env.NEXT_PUBLIC_API_URL || '');
+  return '';
 }
 
 const DEFAULT_GUEST_USER: UserProfile = {
   id: 'usr-guest',
-  name: 'Tamu (Lokal)',
+  name: 'Dompet Saya',
   isGuest: true,
-  provider: 'guest',
+  provider: 'offline',
   createdAt: new Date().toISOString(),
 };
 
@@ -166,17 +131,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   );
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
 
-  // Cloud Sync State
-  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
-  const [cloudSyncMessage, setCloudSyncMessage] = useState<string | null>(null);
-  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() =>
-    getInitialState(STORAGE_KEYS.LAST_SYNC, null)
-  );
-  const [hasPendingSync, setHasPendingSync] = useState<boolean>(() =>
-    getInitialState(STORAGE_KEYS.PENDING_SYNC, false)
-  );
-  const [serverUrl, setServerUrlState] = useState<string>(() =>
-    getInitialState(STORAGE_KEYS.SERVER_URL, process.env.NEXT_PUBLIC_API_URL || '')
+  // Backup State
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(() =>
+    getInitialState(STORAGE_KEYS.LAST_BACKUP, null)
   );
 
   // Core Data States
@@ -200,377 +157,50 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);
 
-  // Sync ref to avoid stale closures
-  const syncTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const isCloudActive = currentUser.provider === 'local' || currentUser.provider === 'google';
-
-  const setServerUrl = useCallback((url: string) => {
-    const normalized = normalizeServerUrl(url);
-    setServerUrlState(normalized);
-    try {
-      localStorage.setItem(STORAGE_KEYS.SERVER_URL, JSON.stringify(normalized));
-    } catch {
-      // ignore
-    }
+  // Hydrate immediately (100% offline, no server check)
+  useEffect(() => {
+    const timer = setTimeout(() => setIsLoaded(true), 0);
+    return () => clearTimeout(timer);
   }, []);
 
-  const testServerConnection = useCallback(async (url?: string): Promise<{ ok: boolean; message: string }> => {
-    const targetBase = url !== undefined ? normalizeServerUrl(url) : getApiBaseUrl();
-    if (!targetBase) {
-      return { ok: false, message: 'Masukkan URL server terlebih dahulu.' };
-    }
-    try {
-      const res = await fetch(`${targetBase}/api/auth/me`, {
-        credentials: 'include',
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        return { ok: true, message: `Terhubung ke ${targetBase}` };
-      }
-      return { ok: false, message: `Server merespons HTTP ${res.status}` };
-    } catch {
-      return { ok: false, message: `Tidak dapat menjangkau ${targetBase}. Pastikan server aktif & 1 jaringan/Tailscale.` };
-    }
-  }, []);
-
-  const markPendingSync = useCallback((pending: boolean) => {
-    setHasPendingSync(pending);
-    try {
-      localStorage.setItem(STORAGE_KEYS.PENDING_SYNC, JSON.stringify(pending));
-    } catch {
-      // ignore
-    }
-  }, []);
-
-  // Cloud Sync Worker function
-  const pushToCloud = useCallback(async (
-    targetAccounts: Account[],
-    targetCategories: Category[],
-    targetTransactions: Transaction[]
-  ): Promise<boolean> => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      markPendingSync(true);
-      setCloudSyncStatus('offline');
-      setCloudSyncMessage('Sedang offline. Perubahan tersimpan lokal dan akan otomatis dikirim saat online.');
-      return false;
-    }
-
-    try {
-      setCloudSyncStatus('syncing');
-      const base = getApiBaseUrl();
-      const res = await fetch(`${base}/api/sync`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({
-          accounts: targetAccounts,
-          categories: targetCategories,
-          transactions: targetTransactions,
-        }),
-      });
-
-      if (res.ok) {
-        const json = await res.json();
-        const syncTime = json.updatedAt || new Date().toISOString();
-        markPendingSync(false);
-        setCloudSyncStatus('synced');
-        setCloudSyncMessage(null);
-        setLastSyncedAt(syncTime);
-        try {
-          localStorage.setItem(STORAGE_KEYS.LAST_SYNC, JSON.stringify(syncTime));
-        } catch {
-          // ignore
-        }
-        return true;
-      } else {
-        const error = await res.json().catch(() => null);
-        markPendingSync(true);
-        setCloudSyncMessage(error?.message || `Sinkronisasi gagal (HTTP ${res.status}).`);
-        setCloudSyncStatus('error');
-        return false;
-      }
-    } catch (err) {
-      console.error('Cloud sync push error:', err);
-      markPendingSync(true);
-      const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-      setCloudSyncMessage(
-        isOffline
-          ? 'Sedang offline. Perubahan akan otomatis dikirim saat online.'
-          : 'Server tidak dapat dijangkau. Akan dicoba ulang otomatis saat terhubung.'
-      );
-      setCloudSyncStatus(isOffline ? 'offline' : 'error');
-      return false;
-    }
-  }, [markPendingSync]);
-
-  // Debounced auto-sync when changes occur
-  const triggerAutoSync = useCallback((
-    newAccounts: Account[],
-    newCategories: Category[],
-    newTransactions: Transaction[]
-  ) => {
-    if (currentUser.provider !== 'local' && currentUser.provider !== 'google') return;
-
-    markPendingSync(true);
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      setCloudSyncStatus('offline');
-      setCloudSyncMessage('Offline: perubahan disimpan lokal & menunggu koneksi.');
-      return;
-    }
-
-    if (syncTimeoutRef.current) {
-      clearTimeout(syncTimeoutRef.current);
-    }
-
-    setCloudSyncStatus('syncing');
-    syncTimeoutRef.current = setTimeout(() => {
-      pushToCloud(newAccounts, newCategories, newTransactions);
-    }, 800);
-  }, [currentUser.provider, markPendingSync, pushToCloud]);
-
-  // Simpan akun ke storage & sync cloud
   const saveAccounts = useCallback((newAccounts: Account[]) => {
     setAccounts(newAccounts);
     try {
       localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(newAccounts));
-    } catch (e) {
-      console.error('Gagal menyimpan akun ke storage:', e);
+    } catch {
+      // ignore
     }
-    triggerAutoSync(newAccounts, categories, transactions);
-  }, [categories, transactions, triggerAutoSync]);
+  }, []);
 
-  // Simpan kategori ke storage & sync cloud
   const saveCategories = useCallback((newCategories: Category[]) => {
     setCategories(newCategories);
     try {
       localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(newCategories));
-    } catch (e) {
-      console.error('Gagal menyimpan kategori ke storage:', e);
+    } catch {
+      // ignore
     }
-    triggerAutoSync(accounts, newCategories, transactions);
-  }, [accounts, transactions, triggerAutoSync]);
+  }, []);
 
-  // Simpan transaksi ke storage & sync cloud
   const saveTransactions = useCallback((newTransactions: Transaction[]) => {
     setTransactions(newTransactions);
     try {
       localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(newTransactions));
-    } catch (e) {
-      console.error('Gagal menyimpan transaksi ke storage:', e);
-    }
-    triggerAutoSync(accounts, categories, newTransactions);
-  }, [accounts, categories, triggerAutoSync]);
-
-  // Manual Trigger: Sync data to cloud
-  const syncToCloud = useCallback(async (): Promise<boolean> => {
-    return pushToCloud(accounts, categories, transactions);
-  }, [accounts, categories, transactions, pushToCloud]);
-
-  // Manual Trigger: Pull data from cloud
-  const syncFromCloud = useCallback(async (): Promise<boolean> => {
-    try {
-      setCloudSyncStatus('syncing');
-      const base = getApiBaseUrl();
-      const res = await fetch(`${base}/api/sync`, { credentials: 'include', headers: getAuthHeaders() });
-      if (res.ok) {
-        const json = await res.json();
-        if (json.hasData && json.data) {
-          const cloudAccounts = json.data.accounts || DEFAULT_ACCOUNTS;
-          const cloudCategories = json.data.categories || DEFAULT_CATEGORIES;
-          const cloudTransactions = json.data.transactions || [];
-
-          setAccounts(cloudAccounts);
-          setCategories(cloudCategories);
-          setTransactions(cloudTransactions);
-
-          try {
-            localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(cloudAccounts));
-            localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(cloudCategories));
-            localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(cloudTransactions));
-          } catch {
-            // ignore
-          }
-
-          markPendingSync(false);
-          const syncTime = json.data.updatedAt || new Date().toISOString();
-          setCloudSyncStatus('synced');
-          setCloudSyncMessage(null);
-          setLastSyncedAt(syncTime);
-          return true;
-        } else if (!json.hasData) {
-          // Cloud kosong, simpan data lokal saat ini ke cloud
-          return pushToCloud(accounts, categories, transactions);
-        }
-      }
-      const error = await res.json().catch(() => null);
-      setCloudSyncMessage(error?.message || `Sinkronisasi gagal (HTTP ${res.status}).`);
-      setCloudSyncStatus('error');
-      return false;
-    } catch (err) {
-      console.error('Sync from cloud failed:', err);
-      const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-      setCloudSyncMessage(isOffline ? 'Sedang offline.' : 'Server tidak dapat dijangkau. Periksa koneksi jaringan Anda.');
-      setCloudSyncStatus(isOffline ? 'offline' : 'error');
-      return false;
-    }
-  }, [accounts, categories, transactions, markPendingSync, pushToCloud]);
-
-  // Check auth & sync on startup
-  useEffect(() => {
-    let isMounted = true;
-
-    async function initializeAuthAndCloud() {
-      try {
-        // Cek sesi login saat ini
-        const base = getApiBaseUrl();
-        const meRes = await fetch(`${base}/api/auth/me`, { credentials: 'include', headers: getAuthHeaders() });
-        if (meRes.ok) {
-          const meData = await meRes.json();
-          if (meData.user && isMounted) {
-            const accountUser: UserProfile = {
-              id: meData.user.id,
-              name: meData.user.name,
-              email: meData.user.email,
-              avatar: meData.user.avatar,
-              provider: meData.user.provider || 'local',
-              isGuest: false,
-              createdAt: meData.user.createdAt,
-            };
-
-            setCurrentUser(accountUser);
-            localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(accountUser));
-            setProfiles((existingProfiles) => {
-              const offlineProfiles = existingProfiles.map((profile) =>
-                profile.provider === 'local' ? { ...profile, provider: 'offline' as const } : profile
-              );
-              localStorage.setItem(STORAGE_KEYS.PROFILES, JSON.stringify(offlineProfiles));
-              return offlineProfiles;
-            });
-
-            const pendingLocal = getInitialState(STORAGE_KEYS.PENDING_SYNC, false);
-            if (pendingLocal) {
-              // Perubahan offline belum terupload: kirim ke server dulu agar tidak tertimpa data lama server
-              const currentAccs = getInitialState(STORAGE_KEYS.ACCOUNTS, DEFAULT_ACCOUNTS);
-              const currentCats = getInitialState(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES);
-              const currentTxs = getInitialState(STORAGE_KEYS.TRANSACTIONS, generateSeedTransactions());
-              await pushToCloud(currentAccs, currentCats, currentTxs);
-            } else {
-              // Pull cloud data
-              const syncRes = await fetch(`${base}/api/sync`, { credentials: 'include' });
-              if (syncRes.ok) {
-                const syncData = await syncRes.json();
-                if (syncData.hasData && syncData.data) {
-                  const cloudAccs = syncData.data.accounts || DEFAULT_ACCOUNTS;
-                  const cloudCats = syncData.data.categories || DEFAULT_CATEGORIES;
-                  const cloudTxs = syncData.data.transactions || [];
-
-                  setAccounts(cloudAccs);
-                  setCategories(cloudCats);
-                  setTransactions(cloudTxs);
-
-                  localStorage.setItem(STORAGE_KEYS.ACCOUNTS, JSON.stringify(cloudAccs));
-                  localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(cloudCats));
-                  localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(cloudTxs));
-
-                  setCloudSyncStatus('synced');
-                  setCloudSyncMessage(null);
-                  setLastSyncedAt(syncData.data.updatedAt);
-                } else if (!syncData.hasData) {
-                  // Initial backup of existing local data to cloud
-                  const currentAccs = getInitialState(STORAGE_KEYS.ACCOUNTS, DEFAULT_ACCOUNTS);
-                  const currentCats = getInitialState(STORAGE_KEYS.CATEGORIES, DEFAULT_CATEGORIES);
-                  const currentTxs = getInitialState(STORAGE_KEYS.TRANSACTIONS, generateSeedTransactions());
-                  pushToCloud(currentAccs, currentCats, currentTxs);
-                }
-              } else {
-                const syncError = await syncRes.json().catch(() => null);
-                setCloudSyncMessage(syncError?.message || `Sinkronisasi gagal (HTTP ${syncRes.status}).`);
-                setCloudSyncStatus('error');
-              }
-            }
-          }
-          if (meRes.ok && !meData.user && isMounted) {
-            // Older offline profiles also used provider="local"; they have no server session.
-            setCurrentUser((current) => {
-              const offlineUser = current.provider === 'local' ? { ...current, provider: 'offline' as const } : current;
-              localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(offlineUser));
-              return offlineUser;
-            });
-            setProfiles((existingProfiles) => {
-              const offlineProfiles = existingProfiles.map((profile) =>
-                profile.provider === 'local' ? { ...profile, provider: 'offline' as const } : profile
-              );
-              localStorage.setItem(STORAGE_KEYS.PROFILES, JSON.stringify(offlineProfiles));
-              return offlineProfiles;
-            });
-          }
-        }
-      } catch (err) {
-        console.error('Initialization error:', err);
-      } finally {
-        if (isMounted) setIsLoaded(true);
-      }
-    }
-
-    initializeAuthAndCloud();
-
-    return () => {
-      isMounted = false;
-      if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
-    };
-  }, [pushToCloud]);
-
-  // Auto-upload saat koneksi internet kembali atau app dibuka kembali
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const flushPendingSync = () => {
-      if (!isCloudActive) return;
-      if (!hasPendingSync) return;
-      if (!navigator.onLine) return;
-      pushToCloud(accounts, categories, transactions);
-    };
-
-    const handleOffline = () => {
-      if (isCloudActive) {
-        setCloudSyncStatus('offline');
-        setCloudSyncMessage('Sedang offline. Perubahan akan otomatis dikirim saat online.');
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        flushPendingSync();
-      }
-    };
-
-    window.addEventListener('online', flushPendingSync);
-    window.addEventListener('offline', handleOffline);
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      window.removeEventListener('online', flushPendingSync);
-      window.removeEventListener('offline', handleOffline);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [isCloudActive, hasPendingSync, accounts, categories, transactions, pushToCloud]);
-
-  const logoutFromCloud = useCallback(async () => {
-    try {
-      const base = getApiBaseUrl();
-      await fetch(`${base}/api/auth/logout`, { method: 'POST', credentials: 'include', headers: getAuthHeaders() });
     } catch {
       // ignore
     }
-    setAuthToken(null);
-    setCurrentUser(DEFAULT_GUEST_USER);
-    setCloudSyncStatus('idle');
-    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(DEFAULT_GUEST_USER));
-    setIsProfileModalOpen(false);
   }, []);
 
-  // Profil Actions: Buat / Masuk Akun Lokal
+  const markBackupExported = useCallback(() => {
+    const now = new Date().toISOString();
+    setLastBackupAt(now);
+    try {
+      localStorage.setItem(STORAGE_KEYS.LAST_BACKUP, JSON.stringify(now));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // Profil Actions: Buat / Ganti Profil Lokal
   const loginOrCreateProfile = useCallback((name: string, email?: string): UserProfile => {
     const existing = profiles.find(
       (p) => p.name.toLowerCase() === name.toLowerCase() || (email && p.email?.toLowerCase() === email.toLowerCase())
@@ -595,7 +225,6 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
     setCurrentUser(user);
     localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(user));
-    setIsProfileModalOpen(false);
     return user;
   }, [profiles]);
 
@@ -604,19 +233,13 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     if (target) {
       setCurrentUser(target);
       localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(target));
-      setIsProfileModalOpen(false);
     }
   }, [profiles]);
 
   const logoutToGuest = useCallback(() => {
-    if (currentUser.provider === 'google' || currentUser.provider === 'local') {
-      logoutFromCloud();
-    } else {
-      setCurrentUser(DEFAULT_GUEST_USER);
-      localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(DEFAULT_GUEST_USER));
-      setIsProfileModalOpen(false);
-    }
-  }, [currentUser.provider, logoutFromCloud]);
+    setCurrentUser(DEFAULT_GUEST_USER);
+    localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(DEFAULT_GUEST_USER));
+  }, []);
 
   const openProfileModal = useCallback(() => setIsProfileModalOpen(true), []);
   const closeProfileModal = useCallback(() => setIsProfileModalOpen(false), []);
@@ -762,7 +385,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         name: 'Uang Tunai',
         type: 'cash',
         initialBalance: 0,
-        color: '#10b981',
+        color: '#273043',
         createdAt: new Date().toISOString(),
       },
     ];
@@ -789,23 +412,28 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     return JSON.stringify(data, null, 2);
   }, [currentUser, accounts, categories, transactions]);
 
-  const importBackupJSON = useCallback((jsonString: string): boolean => {
+  const importBackupJSON = useCallback((jsonString: string): { ok: boolean; count?: number; message?: string } => {
     try {
       const data = JSON.parse(jsonString);
       if (data && Array.isArray(data.accounts) && Array.isArray(data.transactions)) {
         saveAccounts(data.accounts);
-        if (Array.isArray(data.categories)) {
+        if (Array.isArray(data.categories) && data.categories.length > 0) {
           saveCategories(data.categories);
         }
         saveTransactions(data.transactions);
-        if (data.user) {
+        if (data.user && typeof data.user.name === 'string') {
           setCurrentUser(data.user);
+          try {
+            localStorage.setItem(STORAGE_KEYS.CURRENT_USER, JSON.stringify(data.user));
+          } catch {
+            // ignore
+          }
         }
-        return true;
+        return { ok: true, count: data.transactions.length };
       }
-      return false;
+      return { ok: false, message: 'Format file bukan backup DompetKu yang valid.' };
     } catch {
-      return false;
+      return { ok: false, message: 'File JSON rusak atau tidak bisa dibaca.' };
     }
   }, [saveAccounts, saveCategories, saveTransactions]);
 
@@ -837,17 +465,8 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         isProfileModalOpen,
         openProfileModal,
         closeProfileModal,
-        cloudSyncStatus,
-        cloudSyncMessage,
-        lastSyncedAt,
-        isCloudActive,
-        hasPendingSync,
-        serverUrl,
-        setServerUrl,
-        testServerConnection,
-        syncToCloud,
-        syncFromCloud,
-        logoutFromCloud,
+        lastBackupAt,
+        markBackupExported,
         accounts: accountsWithBalance,
         categories,
         transactions,
@@ -890,7 +509,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 export function useFinance() {
   const context = useContext(FinanceContext);
   if (!context) {
-    throw new Error('useFinance harus digunakan di dalam FinanceProvider');
+    throw new Error('useFinance must be used within a FinanceProvider');
   }
   return context;
 }

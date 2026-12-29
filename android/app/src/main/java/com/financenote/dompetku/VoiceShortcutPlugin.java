@@ -1,11 +1,17 @@
 package com.financenote.dompetku;
 
 import android.content.Intent;
+import android.net.Uri;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 
 @CapacitorPlugin(name = "VoiceShortcut")
 public class VoiceShortcutPlugin extends Plugin {
@@ -56,5 +62,50 @@ public class VoiceShortcutPlugin extends Plugin {
         result.put("autoSave", pendingAutoSave);
         pendingTrigger = false;
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void shareBackupFile(PluginCall call) {
+        String filename = call.getString("filename", "dompetku-backup.json");
+        String content = call.getString("content", "");
+        if (content == null || content.isEmpty()) {
+            call.reject("Konten backup kosong.");
+            return;
+        }
+
+        // Sanitize filename to prevent path traversal
+        String safeName = filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+        if (!safeName.endsWith(".json")) {
+            safeName = safeName + ".json";
+        }
+
+        try {
+            File outFile = new File(getContext().getCacheDir(), safeName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                outFile
+            );
+
+            Intent shareIntent = new Intent(Intent.ACTION_SEND);
+            shareIntent.setType("application/json");
+            shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
+            shareIntent.putExtra(Intent.EXTRA_SUBJECT, safeName);
+            shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(shareIntent, "Simpan / Upload Backup ke Google Drive");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(chooser);
+
+            JSObject res = new JSObject();
+            res.put("shared", true);
+            call.resolve(res);
+        } catch (IOException e) {
+            call.reject("Gagal membuat file backup: " + e.getMessage());
+        }
     }
 }

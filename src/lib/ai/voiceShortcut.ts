@@ -6,6 +6,7 @@ export interface VoiceTriggerPayload {
 
 interface VoiceShortcutNativePlugin {
   consumePendingTrigger(): Promise<{ triggered: boolean; autoSave?: boolean }>;
+  shareBackupFile(options: { filename: string; content: string }): Promise<{ shared: boolean }>;
   addListener(
     eventName: 'voiceTrigger',
     listenerFunc: (data: { autoSave?: boolean }) => void
@@ -75,4 +76,27 @@ export function subscribeVoiceTrigger(onTrigger: (payload: VoiceTriggerPayload) 
     disposed = true;
     handle?.remove().catch(() => {});
   };
+}
+
+/**
+ * Bagikan/simpan file backup JSON.
+ * - Di Android APK: membuka Android Share Sheet agar bisa langsung dipilih "Simpan ke Google Drive".
+ * - Di Web/Desktop: mengunduh file .json langsung.
+ */
+export async function shareOrDownloadBackup(filename: string, content: string): Promise<'shared' | 'downloaded'> {
+  if (Capacitor.isNativePlatform()) {
+    await VoiceShortcutNative.shareBackupFile({ filename, content });
+    return 'shared';
+  }
+
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return 'downloaded';
 }
