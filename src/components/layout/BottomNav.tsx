@@ -4,13 +4,11 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Home, Receipt, ArrowLeftRight, CreditCard, Plus, Mic } from 'lucide-react';
-import { VoiceCommandModal } from '../finance/VoiceCommandModal';
 import { useFinance } from '../../lib/store/financeContext';
 
-export function BottomNav() {
+export function BottomNav({ onOpenVoice }: { onOpenVoice: () => void }) {
   const pathname = usePathname();
   const { openAddModal } = useFinance();
-  const [voiceOpen, setVoiceOpen] = React.useState(false);
 
   const navLinkClass = (active: boolean) =>
     `flex flex-col items-center justify-center flex-1 min-h-12 py-1.5 rounded-xl transition-colors duration-150 ${
@@ -39,7 +37,7 @@ export function BottomNav() {
 
         <div className="flex-1 flex justify-center items-center gap-1.5 px-1">
           <button
-            onClick={() => setVoiceOpen(true)}
+            onClick={onOpenVoice}
             className="h-11 w-11 rounded-xl bg-elevated border border-line text-fg flex items-center justify-center cursor-pointer shrink-0"
             aria-label="Catat dengan suara (AI)"
           >
@@ -73,7 +71,6 @@ export function BottomNav() {
           <span className="text-[11px]">Dompet</span>
         </Link>
       </div>
-      <VoiceCommandModal isOpen={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </nav>
   );
 }

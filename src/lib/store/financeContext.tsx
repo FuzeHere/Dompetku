@@ -38,8 +38,10 @@ interface FinanceContextType {
   
   // Transaksi Actions
   addTransaction: (tx: Omit<Transaction, 'id' | 'createdAt'>) => Transaction;
+  addTransactions: (txs: Array<Omit<Transaction, 'id' | 'createdAt'>>) => Transaction[];
   updateTransaction: (tx: Transaction) => void;
   deleteTransaction: (id: string) => Transaction | null;
+  deleteTransactions: (ids: string[]) => Transaction[];
   undoDeleteTransaction: () => boolean;
   lastDeletedTransaction: Transaction | null;
   
@@ -625,15 +627,22 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, [accounts, transactions]);
 
   // Transaksi CRUD
-  const addTransaction = useCallback((txData: Omit<Transaction, 'id' | 'createdAt'>): Transaction => {
-    const newTx: Transaction = {
+  const addTransactions = useCallback((txList: Array<Omit<Transaction, 'id' | 'createdAt'>>): Transaction[] => {
+    if (txList.length === 0) return [];
+    const now = Date.now();
+    const createdAt = new Date(now).toISOString();
+    const created: Transaction[] = txList.map((txData, idx) => ({
       ...txData,
-      id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-      createdAt: new Date().toISOString(),
-    };
-    saveTransactions([newTx, ...transactions]);
-    return newTx;
+      id: `tx-${now + idx}-${Math.random().toString(36).substring(2, 7)}`,
+      createdAt,
+    }));
+    saveTransactions([...created, ...transactions]);
+    return created;
   }, [transactions, saveTransactions]);
+
+  const addTransaction = useCallback((txData: Omit<Transaction, 'id' | 'createdAt'>): Transaction => {
+    return addTransactions([txData])[0];
+  }, [addTransactions]);
 
   const updateTransaction = useCallback((updatedTx: Transaction) => {
     const updated = transactions.map((t) =>
@@ -642,15 +651,21 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     saveTransactions(updated);
   }, [transactions, saveTransactions]);
 
-  const deleteTransaction = useCallback((id: string): Transaction | null => {
-    const target = transactions.find((t) => t.id === id);
-    if (!target) return null;
+  const deleteTransactions = useCallback((ids: string[]): Transaction[] => {
+    if (ids.length === 0) return [];
+    const idSet = new Set(ids);
+    const targets = transactions.filter((t) => idSet.has(t.id));
+    if (targets.length === 0) return [];
 
-    setLastDeletedTransaction(target);
-    const updated = transactions.filter((t) => t.id !== id);
+    setLastDeletedTransaction(targets[0]);
+    const updated = transactions.filter((t) => !idSet.has(t.id));
     saveTransactions(updated);
-    return target;
+    return targets;
   }, [transactions, saveTransactions]);
+
+  const deleteTransaction = useCallback((id: string): Transaction | null => {
+    return deleteTransactions([id])[0] ?? null;
+  }, [deleteTransactions]);
 
   const undoDeleteTransaction = useCallback((): boolean => {
     if (!lastDeletedTransaction) return false;
@@ -839,8 +854,10 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         totalBalance,
         isLoaded,
         addTransaction,
+        addTransactions,
         updateTransaction,
         deleteTransaction,
+        deleteTransactions,
         undoDeleteTransaction,
         lastDeletedTransaction,
         addAccount,
