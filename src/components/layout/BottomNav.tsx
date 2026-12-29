@@ -3,12 +3,14 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Home, Receipt, ArrowLeftRight, CreditCard, Plus } from 'lucide-react';
+import { Home, Receipt, ArrowLeftRight, CreditCard, Plus, Mic } from 'lucide-react';
+import { VoiceCommandModal } from '../finance/VoiceCommandModal';
 import { useFinance } from '../../lib/store/financeContext';
 
 export function BottomNav() {
   const pathname = usePathname();
   const { openAddModal } = useFinance();
+  const [voiceOpen, setVoiceOpen] = React.useState(false);
 
   const navLinkClass = (active: boolean) =>
     `flex flex-col items-center justify-center flex-1 min-h-12 py-1.5 rounded-xl transition-colors duration-150 ${
@@ -35,7 +37,14 @@ export function BottomNav() {
           <span className="text-[11px]">Riwayat</span>
         </Link>
 
-        <div className="flex-1 flex justify-center px-1">
+        <div className="flex-1 flex justify-center items-center gap-1.5 px-1">
+          <button
+            onClick={() => setVoiceOpen(true)}
+            className="h-11 w-11 rounded-xl bg-elevated border border-line text-fg flex items-center justify-center cursor-pointer shrink-0"
+            aria-label="Catat dengan suara (AI)"
+          >
+            <Mic className="w-4 h-4" strokeWidth={2} aria-hidden="true" />
+          </button>
           <button
             onClick={() => openAddModal('expense')}
             className="h-11 px-4 rounded-xl bg-primary hover:bg-primary-hover text-primary-fg flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors duration-150 cursor-pointer"
@@ -64,6 +73,7 @@ export function BottomNav() {
           <span className="text-[11px]">Dompet</span>
         </Link>
       </div>
+      <VoiceCommandModal isOpen={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </nav>
   );
 }
