@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
+import { SpeechRecognition as NativeSpeech } from '@capacitor-community/speech-recognition';
 import { X, Mic, Square, Sparkles, Loader2, Trash2, Check } from 'lucide-react';
 import { useFinance, getApiBaseUrl, getAuthToken } from '../../lib/store/financeContext';
 import { formatIDR } from '../../lib/finance/currency';
@@ -42,16 +44,63 @@ function VoiceCommandBody({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('');
   const [items, setItems] = useState<ParsedTransaction[] | null>(null);
   const recRef = useRef<SpeechRecognitionLike | null>(null);
-  const [supported] = useState(() => getRecognitionCtor() !== null);
+  const [isNative] = useState(() => Capacitor.isNativePlatform());
+  const [supported] = useState(() => isNative || getRecognitionCtor() !== null);
+  const handlesRef = useRef<PluginListenerHandle[]>([]);
 
   useEffect(() => {
-    return () => recRef.current?.stop();
+    const handles = handlesRef;
+    return () => {
+      recRef.current?.stop();
+      handles.current.forEach((h) => h.remove());
+      if (Capacitor.isNativePlatform()) NativeSpeech.stop().catch(() => {});
+    };
   }, []);
+
+  const toggleNative = async () => {
+    if (listening) {
+      await NativeSpeech.stop().catch(() => {});
+      setListening(false);
+      return;
+    }
+    setError('');
+    setItems(null);
+    try {
+      const { available } = await NativeSpeech.available();
+      if (!available) {
+        setError('Layanan pengenalan suara (Google) tidak tersedia di HP ini. Ketik perintahnya atau pakai mikrofon keyboard.');
+        return;
+      }
+      const perm = await NativeSpeech.requestPermissions();
+      if (perm.speechRecognition !== 'granted') {
+        setError('Izin mikrofon ditolak. Aktifkan di Pengaturan > Aplikasi > DompetKu > Izin.');
+        return;
+      }
+      handlesRef.current.forEach((h) => h.remove());
+      handlesRef.current = [
+        await NativeSpeech.addListener('partialResults', (d) => {
+          if (d.matches?.[0]) setText(d.matches[0]);
+        }),
+        await NativeSpeech.addListener('listeningState', (d) => {
+          if (d.status === 'stopped') setListening(false);
+        }),
+      ];
+      setListening(true);
+      await NativeSpeech.start({ language: 'id-ID', partialResults: true, popup: false });
+    } catch {
+      setListening(false);
+      setError('Suara tidak bisa dimulai. Coba lagi atau ketik perintahnya.');
+    }
+  };
 
   const accName = (id?: string) => accounts.find((a) => a.id === id)?.name || '-';
   const catName = (id?: string) => categories.find((c) => c.id === id)?.name || '-';
 
   const toggleListen = () => {
+    if (isNative) {
+      void toggleNative();
+      return;
+    }
     if (listening) {
       recRef.current?.stop();
       return;

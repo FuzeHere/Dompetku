@@ -15,6 +15,7 @@
     "android:setup-keystore": "node scripts/setup-android-keystore.cjs"
   },
   "dependencies": {
+    "@capacitor-community/speech-recognition": "^8.0.0",
     "@capacitor/android": "^8.6.3",
     "@capacitor/core": "^8.6.3",
     "canvas-confetti": "^1.9.4",
