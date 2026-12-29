@@ -57,3 +57,11 @@ next-env.d.ts
 .copilot/
 AGENTS.md
 CLAUDE.md
+
+# promo-video build & preview artifacts (keep docs/media/* tracked)
+promo-video/target/
+promo-video/frames/
+promo-video/strip.png
+promo-video/audio_waveform.png
+promo-video/*.mp4
+promo-video/audio/
