@@ -3,29 +3,34 @@
     android:id="@+id/widget_voice_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_voice_bg"
     android:gravity="center"
-    android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingEnd="12dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:orientation="vertical"
+    android:padding="2dp">
 
-    <ImageView
-        android:layout_width="24dp"
-        android:layout_height="24dp"
-        android:contentDescription="@string/voice_widget_label"
-        android:src="@drawable/ic_widget_mic" />
+    <FrameLayout
+        android:layout_width="54dp"
+        android:layout_height="54dp"
+        android:background="@drawable/widget_voice_bg">
+
+        <ImageView
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/voice_widget_label"
+            android:src="@drawable/ic_widget_mic" />
+    </FrameLayout>
 
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="8dp"
+        android:layout_marginTop="4dp"
         android:ellipsize="end"
         android:maxLines="1"
+        android:shadowColor="#80000000"
+        android:shadowDy="1"
+        android:shadowRadius="2"
         android:text="@string/voice_shortcut_short"
-        android:textColor="#EFF6EE"
-        android:textSize="13sp"
-        android:textStyle="bold" />
+        android:textColor="#FFFFFF"
+        android:textSize="11sp" />
 
 </LinearLayout>
